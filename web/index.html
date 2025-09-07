@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Learnify AI - Java Practice</title>
+    <style>
+      body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 24px; }
+      .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; max-width: 720px; }
+      button { padding: 8px 12px; border-radius: 6px; border: 1px solid #1f2937; background: #111827; color: #fff; cursor: pointer; }
+      button.secondary { background: #fff; color: #111827; }
+      .opt { padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; margin: 8px 0; cursor: pointer; }
+      .opt.selected { border-color: #2563eb; background: #eff6ff; }
+      .opt.correct { border-color: #059669; background: #ecfdf5; }
+      .opt.incorrect { border-color: #dc2626; background: #fef2f2; }
+      .row { display: flex; gap: 8px; }
+    </style>
+  </head>
+  <body>
+    <h1>Learnify AI</h1>
+    <p>Minimal MVP demo: Java MCQ practice powered by FastAPI backend.</p>
+    <div class="card">
+      <h3>Upload PDF</h3>
+      <div class="row" style="align-items:center;margin-bottom:8px">
+        <input type="file" id="pdf" accept="application/pdf" />
+        <button id="uploadBtn">Upload PDF</button>
+      </div>
+      <div id="uploadResult" style="white-space:pre-wrap;color:#374151;margin-bottom:8px"></div>
+      <div class="row" style="margin-bottom:16px">
+        <button id="summarizeBtn" class="secondary" disabled>Summarize with LLM</button>
+      </div>
+      <div id="summary" style="white-space:pre-wrap;color:#111827;margin-bottom:16px"></div>
+      <hr style="margin:16px 0" />
+      <div id="setup">
+        <div class="row">
+          <button id="load">Load Questions</button>
+          <button id="start">Start Session</button>
+        </div>
+        <div id="status" style="margin-top:8px;color:#6b7280"></div>
+      </div>
+      <div id="quiz" style="display:none">
+        <div id="stem" style="font-weight:600;margin-bottom:8px"></div>
+        <div id="options"></div>
+        <div class="row" style="margin-top:12px">
+          <button id="submit">Submit</button>
+          <button id="next" class="secondary">Next</button>
+        </div>
+        <div id="feedback" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <script>
+      const apiBase = 'http://127.0.0.1:8000';
+      let session = null;
+      let idx = 0;
+
+      async function fetchJSON(url, options) {
+        const res = await fetch(url, options);
+        if (!res.ok) throw new Error('Request failed');
+        return await res.json();
+      }
+
+      document.getElementById('load').onclick = async () => {
+        const status = document.getElementById('status');
+        status.textContent = 'Loading courses...';
+        const courses = await fetchJSON(`${apiBase}/courses`);
+        status.textContent = `Loaded ${courses.length} course(s): ${courses.map(c=>c.title).join(', ')}`;
+      };
+
+      document.getElementById('uploadBtn').onclick = async () => {
+        const input = document.getElementById('pdf');
+        const out = document.getElementById('uploadResult');
+        const sumBtn = document.getElementById('summarizeBtn');
+        if (!input.files || input.files.length === 0) {
+          out.textContent = 'Please select a PDF first.';
+          return;
+        }
+        const file = input.files[0];
+        const form = new FormData();
+        form.append('file', file);
+        out.textContent = 'Uploading and extracting text...';
+        try {
+          const res = await fetch(`${apiBase}/upload/pdf`, { method: 'POST', body: form });
+          if (!res.ok) throw new Error('Upload failed');
+          const data = await res.json();
+          window.__lastDoc = data; // keep last uploaded doc
+          sumBtn.disabled = false;
+          out.textContent = `Uploaded: ${data.title}\nPages: ${data.pages}\nCharacters: ${data.chars}\nDoc ID: ${data.doc_id}\n\nPreview:\n${data.preview}`;
+        } catch (e) {
+          out.textContent = `Error: ${e.message}`;
+        }
+      };
+
+      document.getElementById('summarizeBtn').onclick = async () => {
+        const out = document.getElementById('summary');
+        out.textContent = 'Summarizing with LLM...';
+        const doc = window.__lastDoc;
+        if (!doc) { out.textContent = 'No document uploaded.'; return; }
+        try {
+          const res = await fetch(`${apiBase}/documents/${doc.doc_id}/summary`, { method: 'POST' });
+          if (!res.ok) {
+            const err = await res.json().catch(()=>({detail:'Request failed'}));
+            throw new Error(err.detail || 'Request failed');
+          }
+          const data = await res.json();
+          out.textContent = data.summary;
+        } catch (e) {
+          out.textContent = `Error: ${e.message}. Ensure LLM is enabled and configured on the API (LLM_ENABLED=1, LLM_PROVIDER=groq, and GROQ_API_KEY set).`;
+        }
+      };
+
+      document.getElementById('start').onclick = async () => {
+        const status = document.getElementById('status');
+        status.textContent = 'Starting session...';
+        session = await fetchJSON(`${apiBase}/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: 'demo', course_id: 'java', mode: 'test', total: 3 })
+        });
+        status.textContent = `Session started: ${session.id}`;
+        idx = 0;
+        showQuestion();
+      };
+
+      let selected = null;
+
+      function renderOptions(q) {
+        const container = document.getElementById('options');
+        container.innerHTML = '';
+        selected = null;
+        q.options.forEach(o => {
+          const div = document.createElement('div');
+          div.className = 'opt';
+          div.textContent = `${o.id}) ${o.text}`;
+          div.dataset.optId = o.id;
+          div.onclick = () => {
+            document.querySelectorAll('.opt').forEach(e => e.classList.remove('selected'));
+            div.classList.add('selected');
+            selected = o.id;
+          };
+          container.appendChild(div);
+        });
+      }
+
+      async function showQuestion() {
+        document.getElementById('setup').style.display = 'none';
+        document.getElementById('quiz').style.display = '';
+        document.getElementById('feedback').textContent = '';
+
+        const qid = session.questions[idx];
+        const qs = await fetchJSON(`${apiBase}/questions?course_id=java&limit=50`);
+        const q = qs.find(x => x.id === qid) || qs[0];
+        document.getElementById('stem').textContent = q.stem;
+        renderOptions(q);
+
+        document.getElementById('submit').onclick = async () => {
+          if (!selected) return;
+          const resp = await fetchJSON(`${apiBase}/sessions/attempt`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: session.id, question_id: q.id, answer: selected })
+          });
+          document.querySelectorAll('.opt').forEach(el => {
+            if (el.dataset.optId === selected) {
+              el.classList.add(resp.correct ? 'correct' : 'incorrect');
+            }
+          });
+          document.getElementById('feedback').textContent = resp.correct ? 'Correct! ' + resp.rationale : 'Not quite. ' + resp.rationale;
+        };
+
+        document.getElementById('next').onclick = () => {
+          idx += 1;
+          if (idx >= session.questions.length) {
+            document.getElementById('feedback').textContent = 'Session complete!';
+            document.getElementById('submit').disabled = true;
+            document.getElementById('next').disabled = true;
+          } else {
+            showQuestion();
+          }
+        };
+      }
+    </script>
+  </body>
+  </html>
